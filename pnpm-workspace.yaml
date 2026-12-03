@@ -21,7 +21,7 @@ overrides:
   source-map-js: "1.2.2"
   "@humanfs/node": "0.16.8"
   "npm-run-all>cross-spawn": "6.0.7"
-  "npm-run-all>shell-quote": "1.9.0"
+  "npm-run-all>shell-quote": "1.11.0"
   cross-spawn: "7.1.0"
 
 minimumReleaseAge: 4320
