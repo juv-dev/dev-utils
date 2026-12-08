@@ -52,10 +52,13 @@ test.describe('buildAllProjects', () => {
     const emit = `node -e "require('fs').mkdirSync('dist',{recursive:true});require('fs').writeFileSync('dist/out.txt','ok')"`;
     writeProject(root, 'ignored', emit);
     writeProject(root, 'kept', emit);
+    fs.mkdirSync(path.join(root, 'ignored', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'ignored', 'dist', 'out.txt'), 'stale');
 
     buildAllProjects({ root, outputPath: path.join(root, 'collected'), skipDirs: ['ignored', 'collected'] });
 
-    expect(fs.existsSync(path.join(root, 'ignored', 'dist'))).toBe(false);
+    expect(fs.readFileSync(path.join(root, 'ignored', 'dist', 'out.txt'), 'utf8')).toBe('stale');
+    expect(fs.existsSync(path.join(root, 'collected', 'ignored'))).toBe(false);
     expect(fs.existsSync(path.join(root, 'collected', 'kept', 'dist', 'out.txt'))).toBe(true);
   });
 });
