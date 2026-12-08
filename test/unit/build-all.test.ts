@@ -1,76 +1,92 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const fsMock = vi.hoisted(() => ({
-  mkdirSync: vi.fn(),
-  readdirSync: vi.fn(),
-  existsSync: vi.fn(),
-  cpSync: vi.fn(),
-}));
 const execSync = vi.hoisted(() => vi.fn());
 
-vi.mock('fs', () => ({ default: fsMock, ...fsMock }));
 vi.mock('child_process', () => ({ execSync }));
 
 import { buildAllProjects } from '../../src/main';
 
-const root = path.resolve('workspace');
-const dir = (name: string) => ({ isDirectory: () => true, name });
-const file = (name: string) => ({ isDirectory: () => false, name });
+const emitDist = (cwd: string): void => {
+  fs.mkdirSync(path.join(cwd, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(cwd, 'dist', 'out.txt'), `built:${path.basename(cwd)}`);
+};
 
 describe('buildAllProjects', () => {
+  let root: string;
+
+  const project = (name: string): string => {
+    const dir = path.join(root, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'package.json'), '{}');
+    return dir;
+  };
+
   beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'dev-utils-unit-'));
     vi.clearAllMocks();
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    fsMock.readdirSync.mockReturnValue([]);
-    fsMock.existsSync.mockReturnValue(false);
+    execSync.mockImplementation((_cmd: string, opts: { cwd: string }) => emitDist(opts.cwd));
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   it('should create the default dist output directory inside the root', () => {
     buildAllProjects({ root });
 
-    expect(fsMock.mkdirSync).toHaveBeenCalledWith(path.join(root, 'dist'), { recursive: true });
+    expect(fs.statSync(path.join(root, 'dist')).isDirectory()).toBe(true);
   });
 
   it('should default the root to the current working directory', () => {
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    project('app');
+
     buildAllProjects();
 
-    expect(fsMock.mkdirSync).toHaveBeenCalledWith(path.join(process.cwd(), 'dist'), { recursive: true });
+    expect(fs.readFileSync(path.join(root, 'dist', 'app', 'dist', 'out.txt'), 'utf8')).toBe('built:app');
   });
 
   it('should use the custom output path when provided', () => {
-    buildAllProjects({ root, outputPath: '/custom/output' });
+    const outputPath = path.join(root, 'custom', 'output');
+    project('app');
 
-    expect(fsMock.mkdirSync).toHaveBeenCalledWith('/custom/output', { recursive: true });
+    buildAllProjects({ root, outputPath });
+
+    expect(fs.readFileSync(path.join(outputPath, 'app', 'dist', 'out.txt'), 'utf8')).toBe('built:app');
+    expect(fs.existsSync(path.join(root, 'dist'))).toBe(false);
   });
 
   it('should skip default directories and plain files', () => {
-    fsMock.readdirSync.mockReturnValue([dir('node_modules'), dir('dist'), dir('.git'), file('README.md'), dir('project1')]);
-    fsMock.existsSync.mockImplementation((p: string) => p.endsWith('package.json'));
+    for (const name of ['node_modules', '.git']) project(name);
+    fs.writeFileSync(path.join(root, 'README.md'), 'readme');
+    const project1 = project('project1');
 
     buildAllProjects({ root });
 
     expect(execSync).toHaveBeenCalledTimes(1);
-    expect(execSync).toHaveBeenCalledWith('pnpm run build', { cwd: path.join(root, 'project1'), stdio: 'inherit' });
+    expect(execSync).toHaveBeenCalledWith('pnpm run build', { cwd: project1, stdio: 'inherit' });
+    expect(fs.readdirSync(path.join(root, 'dist'))).toEqual(['project1']);
   });
 
   it('should honor a custom skipDirs list', () => {
-    fsMock.readdirSync.mockReturnValue([dir('node_modules'), dir('legacy')]);
-    fsMock.existsSync.mockImplementation((p: string) => p.endsWith('package.json'));
+    const modules = project('node_modules');
+    project('legacy');
 
     buildAllProjects({ root, skipDirs: ['legacy'] });
 
     expect(execSync).toHaveBeenCalledTimes(1);
-    expect(execSync).toHaveBeenCalledWith('pnpm run build', { cwd: path.join(root, 'node_modules'), stdio: 'inherit' });
+    expect(execSync).toHaveBeenCalledWith('pnpm run build', { cwd: modules, stdio: 'inherit' });
+    expect(fs.existsSync(path.join(root, 'dist', 'legacy'))).toBe(false);
   });
 
   it('should not build directories without a package.json', () => {
-    fsMock.readdirSync.mockReturnValue([dir('docs')]);
+    fs.mkdirSync(path.join(root, 'docs'));
 
     buildAllProjects({ root });
 
@@ -78,8 +94,8 @@ describe('buildAllProjects', () => {
   });
 
   it('should report a failed build and keep building the others', () => {
-    fsMock.readdirSync.mockReturnValue([dir('failing'), dir('healthy')]);
-    fsMock.existsSync.mockImplementation((p: string) => p.endsWith('package.json'));
+    project('failing');
+    project('healthy');
     execSync.mockImplementationOnce(() => {
       throw new Error('Build failed');
     });
@@ -89,31 +105,30 @@ describe('buildAllProjects', () => {
     expect(console.error).toHaveBeenCalledWith('❌ Failed to build failing:', 'Build failed');
     expect(execSync).toHaveBeenCalledTimes(2);
     expect(console.log).toHaveBeenCalledWith('✅ Built: healthy');
+    expect(fs.existsSync(path.join(root, 'dist', 'failing'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'dist', 'healthy', 'dist', 'out.txt'))).toBe(true);
   });
 
   it('should copy each dist directory into the output path', () => {
-    fsMock.readdirSync.mockReturnValue([dir('project1'), dir('project2')]);
-    fsMock.existsSync.mockImplementation((p: string) => p.endsWith('package.json') || p.endsWith('dist'));
+    project('project1');
+    project('project2');
 
     buildAllProjects({ root });
 
-    expect(fsMock.mkdirSync).toHaveBeenCalledWith(path.join(root, 'dist', 'project1'), { recursive: true });
-    expect(fsMock.cpSync).toHaveBeenCalledTimes(2);
-    expect(fsMock.cpSync).toHaveBeenCalledWith(
-      path.join(root, 'project1', 'dist'),
-      path.join(root, 'dist', 'project1', 'dist'),
-      { recursive: true },
-    );
+    for (const name of ['project1', 'project2']) {
+      const copied = path.join(root, 'dist', name, 'dist', 'out.txt');
+      expect(fs.readFileSync(copied, 'utf8')).toBe(`built:${name}`);
+    }
     expect(console.log).toHaveBeenCalledWith('📦 Collected: project2');
   });
 
   it('should not copy anything when no project produced a dist directory', () => {
-    fsMock.readdirSync.mockReturnValue([dir('project1')]);
-    fsMock.existsSync.mockImplementation((p: string) => p.endsWith('package.json'));
+    project('project1');
+    execSync.mockImplementation(() => {});
 
     buildAllProjects({ root });
 
-    expect(fsMock.cpSync).not.toHaveBeenCalled();
+    expect(fs.readdirSync(path.join(root, 'dist'))).toEqual([]);
     expect(console.log).toHaveBeenCalledWith('🎉 All builds and collections completed!');
   });
 });
